@@ -24,10 +24,16 @@ set. Mutating the chunks here works because litellm assembles the complete
 streaming response from these same objects only after the iterator is exhausted.
 
 Failed requests, other models, and calls made through other routes are ignored.
+
+`async_pre_call_hook` also rejects chat completions whose `model` is not a
+configured `model_name` (or `model_group_alias`). Without it a client can send the
+`litellm_params.model` string instead, and anything upstream that checks the model
+name (MLPA's service-type check for `exa`, for example) never sees `exa`.
 """
 
 from urllib.parse import urlparse
 
+from fastapi import HTTPException
 from litellm.integrations.custom_logger import CustomLogger
 
 from litellm_gateway.config import PER_REQUEST_SPEND
@@ -69,7 +75,33 @@ def _request_route(data):
     return _route_path(data.get("endpoint"))
 
 
+def _configured_model_names(team_id=None):
+    # Imported lazily: proxy_server imports this module while loading callbacks,
+    # and llm_router is only set once the config is loaded.
+    from litellm.proxy import proxy_server
+
+    router = proxy_server.llm_router
+    if router is None:
+        return None
+    return set(router.get_model_names(team_id=team_id))
+
+
 class MyCustomHandler(CustomLogger):
+    async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+        if _request_route(data) != CHAT_COMPLETIONS_ROUTE:
+            return data
+        model_names = _configured_model_names(
+            getattr(user_api_key_dict, "team_id", None)
+        )
+        # ponytail: exact match only, a wildcard model_name ("vertex_ai/*") would
+        # need fnmatch here; none are configured today.
+        if model_names is not None and data.get("model") not in model_names:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": f"Invalid model name: {data.get('model')}"},
+            )
+        return data
+
     async def async_post_call_success_hook(self, data, user_api_key_dict, response):
         spend = self._per_request_spend(data)
         if spend is None:

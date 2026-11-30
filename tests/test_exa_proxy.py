@@ -162,6 +162,19 @@ class ExaProxyTests(TestCase):
                 ),
                 "Missing stop",
             )
+            # The litellm_params.model spelling must not reach the deployment.
+            for stream in (False, True):
+                response = client.post(
+                    url,
+                    json={
+                        "model": "exa_citations/exa",
+                        "messages": MESSAGES,
+                        "stream": stream,
+                    },
+                )
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertIn("Invalid model name", response.text)
+
             self.assertEqual(len(requests), 2)
             for path, headers, request in requests:
                 self.assertEqual(path, "/chat/completions")
