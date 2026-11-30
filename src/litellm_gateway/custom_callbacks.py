@@ -26,9 +26,10 @@ streaming response from these same objects only after the iterator is exhausted.
 Failed requests, other models, and calls made through other routes are ignored.
 
 `async_pre_call_hook` also rejects chat completions whose `model` is not a
-configured `model_name` (or `model_group_alias`). Without it a client can send the
-`litellm_params.model` string instead, and anything upstream that checks the model
-name (MLPA's service-type check for `exa`, for example) never sees `exa`.
+configured `model_name`, `model_group_alias` or wildcard match. Without it a
+client can send the `litellm_params.model` string instead, and anything upstream
+that checks the model name (MLPA's service-type check for `exa`, for example)
+never sees `exa`.
 """
 
 from urllib.parse import urlparse
@@ -75,7 +76,9 @@ def _request_route(data):
     return _route_path(data.get("endpoint"))
 
 
-def _configured_model_names(team_id=None):
+def _is_configured_model(model, team_id=None):
+    """True if `model` is a configured model_name, alias or wildcard match.
+    None when the router is not loaded yet."""
     # Imported lazily: proxy_server imports this module while loading callbacks,
     # and llm_router is only set once the config is loaded.
     from litellm.proxy import proxy_server
@@ -83,22 +86,22 @@ def _configured_model_names(team_id=None):
     router = proxy_server.llm_router
     if router is None:
         return None
-    return set(router.get_model_names(team_id=team_id))
+    if model in router.get_model_names(team_id=team_id):
+        return True
+    # Wildcard model_names ("together_ai/*") live in the pattern router.
+    return isinstance(model, str) and bool(router.pattern_router.get_pattern(model))
 
 
 class MyCustomHandler(CustomLogger):
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         if _request_route(data) != CHAT_COMPLETIONS_ROUTE:
             return data
-        model_names = _configured_model_names(
-            getattr(user_api_key_dict, "team_id", None)
-        )
-        # ponytail: exact match only, a wildcard model_name ("vertex_ai/*") would
-        # need fnmatch here; none are configured today.
-        if model_names is not None and data.get("model") not in model_names:
+        model = data.get("model")
+        team_id = getattr(user_api_key_dict, "team_id", None)
+        if _is_configured_model(model, team_id) is False:
             raise HTTPException(
                 status_code=400,
-                detail={"error": f"Invalid model name: {data.get('model')}"},
+                detail={"error": f"Invalid model name: {model}"},
             )
         return data
 

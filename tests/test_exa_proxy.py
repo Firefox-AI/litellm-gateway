@@ -50,7 +50,14 @@ def proxy_config(upstream):
                     "timeout": 10,
                     "num_retries": 0,
                 },
-            }
+            },
+            {
+                "model_name": "together_ai/*",
+                "litellm_params": {
+                    "model": "together_ai/*",
+                    "mock_response": "Wildcard",
+                },
+            },
         ],
         "litellm_settings": {
             "custom_provider_map": [
@@ -174,6 +181,15 @@ class ExaProxyTests(TestCase):
                 )
                 self.assertEqual(response.status_code, 400, response.text)
                 self.assertIn("Invalid model name", response.text)
+
+            # Wildcard model_names still route.
+            response = client.post(
+                url, json={"model": "together_ai/some-model", "messages": MESSAGES}
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(
+                response.json()["choices"][0]["message"]["content"], "Wildcard"
+            )
 
             self.assertEqual(len(requests), 2)
             for path, headers, request in requests:
