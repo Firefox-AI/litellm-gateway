@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from litellm.litellm_core_utils.streaming_chunk_builder_utils import ChunkProcessor
 from litellm.proxy.db.db_spend_update_writer import DBSpendUpdateWriter
 from litellm.proxy.utils import ProxyUpdateSpend
 
@@ -80,3 +81,25 @@ class AccountingOrderTests(unittest.IsolatedAsyncioTestCase):
                 [next(iter(data["where"].values())) for _, data in transaction],
                 ["a", "b"],
             )
+
+
+class StreamServiceTierTests(unittest.TestCase):
+    def rebuilt_usage(self, usage):
+        chunks = [
+            {"choices": [{"delta": {"content": "hi"}}]},
+            {"choices": [], "usage": usage},
+        ]
+        return ChunkProcessor(chunks=chunks).calculate_usage(
+            chunks=chunks, model="mistral/mistral-small-2603", completion_output="hi"
+        )
+
+    def test_stream_keeps_tier_from_final_usage(self):
+        usage = self.rebuilt_usage(
+            {"prompt_tokens": 21, "completion_tokens": 4, "service_tier": "priority"}
+        )
+        self.assertEqual(usage.service_tier, "priority")
+        self.assertEqual((usage.prompt_tokens, usage.completion_tokens), (21, 4))
+
+    def test_stream_without_tier_stays_without_tier(self):
+        usage = self.rebuilt_usage({"prompt_tokens": 21, "completion_tokens": 4})
+        self.assertIsNone(getattr(usage, "service_tier", None))
